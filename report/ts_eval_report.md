@@ -1,6 +1,6 @@
 # Making a Rule-Heavy Game Evaluable: Oracles, Value Networks and LLM Post-Training on Twilight Struggle
 
-Technical report, 2026-10-08. Code, data and the leaderboard: github.com/bingyang1132/ts-eval (built on
+Technical report, 2026-10-08, updated 2026-10-14 (same-engine ablation, 27B big recipe). Code, data and the leaderboard: github.com/bingyang1132/ts-eval (built on
 github.com/bingyang1132/ts-env).
 
 ## Abstract
@@ -15,8 +15,10 @@ greedy. Qwen3.5-4B trained with SFT and then GRPO on its labels beats greedy on 
 rules filtering the menu at play time. The value-network reference agent wins 87.5% [82.2, 91.4] against greedy,
 with its look-ahead's dice averaged as in the public oracle, and the trained model wins 7.0% against it (measured
 against the agent's dice-peeking variant, which is within a point of it against greedy). The main lesson: validate
-an oracle by the policy it induces, not by its fit statistics, and validate the engine by replaying what the agents actually did. A 27B run of the same
-recipe is in progress.
+an oracle by the policy it induces, not by its fit statistics, and validate the engine by replaying what the agents actually did. On one engine and
+against one baseline the training stages read: untrained 6.0%, SFT only 23.2% and SFT + GRPO 69.7% (the same three
+seeds, 600 games each). Qwen3.8-27B trained with the same recipe scores 0.812 single-step, level with the 4B
+(paired +0.012 [−0.004, +0.027]), and wins 61.5% [54.6, 68.0] against greedy, not more than the 4B.
 
 ## 1. Introduction
 
@@ -73,8 +75,11 @@ look-ahead sees the real dice, which against greedy is within a point of the ref
 | Greedy baseline | 0.590 [0.564, 0.616] | 50% by symmetry |
 | Qwen3.8-27B zero-shot | 0.592 [0.565, 0.616] | 0 of 4 in an early probe |
 | Gemini 3.1 Pro preview, reasoning low (zero-shot) | 0.610 [0.592, 0.627] | not run |
+| Qwen3.5-4B zero-shot | 0.547 [0.517, 0.577] | 6.0% [3.5, 10.2] |
 | Qwen3.5-4B, SFT only (3,292 labels) | 0.717 [0.695, 0.739] | 17.5% [12.9, 23.4] \* |
+| Qwen3.5-4B, SFT only (47,894 labels), three seeds | 0.739 to 0.755 | 23.2% [20.0, 26.7] (600 games) |
 | Qwen3.5-4B, SFT + GRPO (47,894 labels), three seeds | 0.788 to 0.804 | **69.7% [65.9, 73.2]** (600 games) |
+| Qwen3.8-27B, SFT + GRPO (47,894 labels) | 0.812 [0.792, 0.831] | 61.5% [54.6, 68.0] |
 | same, with rule-masked menu at play time | not applicable | **81.2% [77.8, 84.1]** (600 games) |
 | Value-greedy agent (value network round 2), no LLM | not applicable | 76.0% [69.6, 81.4] |
 | Value-greedy agent + rules (reference line) | not applicable | **87.5% [82.2, 91.4]** |
@@ -393,25 +398,26 @@ Table 9 shows that the dominant effect is not the label source or the data size 
 
 **Table 9. Full games against greedy (200 games, 100 per side, 95% Wilson). Loss columns give the three main causes;
 final scoring, wargames and similar endings are omitted, so they need not sum to the losses. The two big-data rows
-(seed 42) were measured on ts-env `6791b34`, the other rows on ts-env `515622c`.**
+(seed 42) and the untrained row were measured on ts-env `6791b34`, the other rows on ts-env `515622c`; the 47,894
+SFT-only row is seed 42 on `6791b34` (three seeds: Table 9a).**
 
 | Adapter | Labels | Train decisions | Win rate | USSR | USA | Losses: own DEFCON | Losses: held card | Losses: VP |
 |---|---|---|---|---|---|---|---|---|
-| Untrained 4B | none | 0 | 7.0% [4.2, 11.4] | 5% | 9% | 131 | 0 | 53 |
+| Untrained 4B | none | 0 | 6.0% [3.5, 10.2] | 1% | 11% | 151 | 0 | 36 |
 | SFT | one-turn greedy | 3,292 | 12.5% [8.6, 17.8] | 8% | 17% | 86 | 60 | 24 |
 | SFT + GRPO | one-turn greedy | 3,292 | 20.5% [15.5, 26.6] | 18% | 23% | 78 | 41 | 36 |
 | SFT + GRPO | V1 | 3,292 | 51.0% [44.1, 57.8] | 62% | 40% | 26 | 13 | 50 |
 | SFT + GRPO | V1, first-B2 floors | 3,292 | 23.5% [18.2, 29.8] | n.r. | n.r. | 8 | 20 | 125 |
 | SFT only | V2 | 3,292 | 17.5% [12.9, 23.4] | n.r. | n.r. | 155 | 2 | 5 |
 | SFT + GRPO | V2 | 3,292 | 42.0% [35.4, 48.9] | 47% | 37% | 46 | 0 | 56 |
-| SFT only | V2 | 47,894 | 21.0% [15.9, 27.2] | n.r. | n.r. | 140 | n.r. | n.r. |
+| SFT only | V2 | 47,894 | 23.0% [17.7, 29.3] | 28% | 18% | 142 | 9 | 1 |
 | **SFT + GRPO**, seed 42 | V2 | 47,894 | **66.5% [59.7, 72.7]** | 79% | 54% | 8 | 28 | 15 |
 | same, rule-masked menu | V2 | 47,894 | **80.5% [74.5, 85.4]** | 86% | 75% | 5 | 1 | 20 |
 | 27B SFT only | V2 | 3,292 | 15.0% [10.7, 20.6] | 14% | 16% | 165 | 2 | 3 |
 
 n.r.: not reported in the source records.
 
-SFT-only adapters lose 140 to 165 games by lowering DEFCON to 1 themselves; the SFT + GRPO adapters on V labels lose
+SFT-only adapters lose 142 to 165 games by lowering DEFCON to 1 themselves; the SFT + GRPO adapters on V labels lose
 8 to 46 that way. Replays show the mechanism: at DEFCON 2 the SFT model plays `use:coup` and then a battleground
 (Nigeria, Panama), the same target it learned to prefer at DEFCON 3 and above. SFT on the argmax gives one positive
 example per decision, so the DEFCON condition has to be inferred from two unrelated sets of positives. GRPO samples
@@ -420,9 +426,32 @@ group-normalised advantage pushes down that key in that prompt. Negative example
 and SFT has none. How much of the loss class GRPO removes is seed-dependent, though (Section 6.4). The single-step
 score barely registers this (V1 labels: SFT 0.704 against SFT + GRPO 0.737); the full-game win rate triples.
 
-An earlier comparison made the opposite point by accident: SFT on 47,894 decisions (21.0%) against SFT + GRPO on
-3,292 decisions (51.0%) suggested that more data hurt. The two runs differed in two variables. The control, SFT
-only on 3,292 decisions (17.5%), showed that the difference was GRPO.
+An earlier comparison made the opposite point by accident: SFT on 47,894 decisions (21.0% on ts-env `515622c`)
+against SFT + GRPO on 3,292 decisions (51.0%) suggested that more data hurt. The two runs differed in two variables.
+The control, SFT only on 3,292 decisions (17.5%), showed that the difference was GRPO.
+
+Table 9a isolates the two training stages on one engine and one baseline. Each SFT + GRPO adapter starts from the
+SFT-only adapter of its own seed, so a row pair differs only in the GRPO stage.
+
+**Table 9a. Same-engine ablation (Qwen3.5-4B, 47,894 V2 labels; 200 games against greedy per seed, 100 per side,
+95% Wilson; ts-env `6791b34`).**
+
+| Stage | Seed 42 | Seed 2 | Seed 3 | Pooled (600 games) | as USA, pooled | Own-DEFCON losses, pooled | Wins on the board, pooled |
+|---|---|---|---|---|---|---|---|
+| Untrained (zero-shot) | | | | 6.0% [3.5, 10.2] (200 games) | 11% | 151 of 188 | 0 of 12 |
+| SFT only | 23.0% [17.7, 29.3] | 25.0% [19.5, 31.4] | 21.5% [16.4, 27.7] | 23.2% [20.0, 26.7] | 18.3% | 437 of 461 | 45 of 139 |
+| SFT + GRPO | 66.5% [59.7, 72.7] | 72.5% [65.9, 78.2] | 70.0% [63.3, 75.9] | 69.7% [65.9, 73.2] | 58.0% | 51 of 178 | 229 of 418 |
+| GRPO gain over its SFT start | +43.5 | +47.5 | +48.5 | +46.5 | | | |
+
+SFT lifts the untrained model by 17 points, but mostly through greedy's accidents: 94 of its 139 wins are greedy's
+own DEFCON drops, and both SFT and the untrained model lose nearly every game by lowering DEFCON themselves. GRPO
+adds 43.5 to 48.5 points on every seed (each p < 10⁻¹⁷), and its wins are mostly on the board. The value network
+enters only as the training signal (the SFT target is its argmax, the GRPO reward its normalised value of the chosen
+option); at play time the model chooses alone. With the rule mask of Section 6.3 applied to all three stages (seed 42) the
+order holds: untrained 9.5% [6.2, 14.4], SFT only 50.5% [43.6, 57.4], SFT + GRPO 80.5% [74.5, 85.4]. The mask helps
+the SFT-only model most (+27.5 points; its own-DEFCON losses fall from 142 to 72), yet GRPO still adds 30.0 points
+on top of it, and the unmasked SFT + GRPO adapter (66.5%) beats the masked SFT-only one (p = 0.001): the GRPO gain is
+not the two rules in another form.
 
 ### 6.3 Data matters once GRPO is in place
 
@@ -462,7 +491,7 @@ unmasked policy is borderline (58.0% pooled, 54% for seed 42); the masked policy
 
 The way the model loses does not replicate. Seed 42 loses 8 games by lowering DEFCON to 1 itself, seeds 2 and 3
 lose 20 and 23; held-card losses run the other way (28, 22, 8). Seed 42 alone would suggest that GRPO removes DEFCON
-suicide; the other seeds show that GRPO cuts this loss class from the SFT-only level of 140 to 165 by a large but
+suicide; the other seeds show that GRPO cuts this loss class from the SFT-only level of 142 to 151 by a large but
 seed-dependent amount, and that the reproducible quantity is the win rate. The single-step score does not predict
 the full-game ordering of the seeds.
 
@@ -486,6 +515,28 @@ nearly equal average quality, the 27B slightly more often on the argmax. At this
 V argmax, the extra parameters buy little on the single-step score and nothing in full games; the larger model also
 does not learn the DEFCON condition from SFT alone. The gains in this project came from labels (one-turn to V1:
 20.5% to 51.0%), from GRPO, and from data with GRPO.
+
+The second test of capacity runs the full big recipe on the 27B: LoRA SFT on the 47,894 V2 labels (1 epoch, three
+GPUs, 16.5 hours), then GRPO for 200 steps with the 4B's settings (64 completions per step, bf16, the vLLM
+generation server on a separate GPU, 18.8 hours). Table 11a compares it with the 4B of the same recipe.
+
+**Table 11a. The big recipe at two model sizes (single-step on the public labels; full games 200 against greedy,
+ts-env `6791b34`; the 4B full-game numbers are seed 42 and, in brackets, the three-seed pool).**
+
+| Model | SFT eval loss | SFT only, single-step | SFT + GRPO, single-step | GRPO gain (paired) | SFT + GRPO, full games | as USSR / USA | Own-DEFCON / held-card losses |
+|---|---|---|---|---|---|---|---|
+| Qwen3.8-27B | 0.1937 | 0.767 [0.747, 0.785] | 0.812 [0.792, 0.831] | +0.045 [+0.029, +0.062] | 61.5% [54.6, 68.0] | 65% / 58% | 12 / 16 |
+| Qwen3.5-4B, seed 42 | 0.1924 | 0.755 [0.734, 0.775] | 0.800 [0.782, 0.818] | +0.045 [+0.027, +0.062] | 66.5% [59.7, 72.7] (69.7% [65.9, 73.2]) | 79% / 54% | 8 / 28 |
+| Paired difference, 27B minus 4B seed 42 | | +0.012 [−0.011, +0.034] | +0.012 [−0.004, +0.027] | | −5.0 points (p = 0.30); −8.2 against the 4B pool (p = 0.033) | | |
+
+On single-step the 27B is level with the 4B at both stages, and GRPO adds the same +0.045 to both; the two GRPO
+adapters pick options of equal value on 76% of decisions. The held-out reward during GRPO (300 decisions, legacy
+labels, every 25 steps) rose from 0.725 to 0.761 (4B seed 42: 0.732 to 0.755). In full games the 27B adapter beats greedy (lower bound 54.6%) but not
+by more than the 4B: 5.0 points below seed 42 (p = 0.30) and 8.2 below the three-seed pool (p = 0.033), outside the
+4B seed range of 66.5 to 72.5%. It wins less on the board: 92 of its 123 wins are greedy's own DEFCON drops (4B seed
+42: 46 of 133), and as USSR it wins 65% against 79 to 86% for the 4B seeds. It loses 12 games to its own DEFCON drop
+and 16 to a held scoring card. This is one 27B training seed against three 4B seeds; what holds is that the larger
+model bought nothing measurable on either task at this data size.
 
 ### 6.6 The distillation gap
 
@@ -548,14 +599,15 @@ project.
 4. **Expert features are redundant, expert rules are not.** 26 features: AUC 0.7607 to 0.7604. Two rules: +3.5 to
    +22 points.
 5. **An over-wide rule in the reward teaches a habit.** First B2 in the labels: 51.0% to 23.5%, 125 VP losses.
-6. **SFT on the argmax does not learn conditions.** SFT-only adapters lose 140 to 165 games to DEFCON suicide
+6. **SFT on the argmax does not learn conditions.** SFT-only adapters lose 142 to 165 games to DEFCON suicide
    regardless of data size or model size; GRPO cuts this to 8 to 46, by an amount that varies across seeds of one
    recipe (8, 20, 23).
 7. **Changing two variables at once produced a false conclusion.** "More SFT data is worse" was "no GRPO".
 8. **A newer oracle round did not transfer at small data.** The 4B on V2 labels (42.0%) was not better than on V1
    labels (51.0%) until the training set grew.
 9. **Capacity did not help.** 27B SFT is level with 4B SFT on single-step (paired +0.016 [−0.008, +0.040]) and in
-   full games (15.0% against 17.5%).
+   full games (15.0% against 17.5%); with the full recipe on 47,894 decisions the 27B is level with the 4B on
+   single-step (0.812 against 0.800, paired +0.012 [−0.004, +0.027]) and not better (61.5% [54.6, 68.0] against 66.5% for 4B seed 42 and 69.7% over three 4B seeds) in full games.
 10. **Thinking mode did not fit the budget.** At 12,000 tokens, 64% of Qwen3.8-27B replies and 57% of Qwen3.5-4B
     replies were truncated inside the reasoning block; the finished 27B replies matched greedy (0.567) on a
     self-selected subset.
@@ -621,9 +673,9 @@ The next phase, in order of priority:
    player, although it is still clearly stronger than any model trained on it. Round 4 puts V3 + rules in the seats;
    later rounds should add the strongest agents available (trained adapters, search agents). Whether V3 is better
    than V2 with rules needs about 500 games per side.
-4. **27B with the full chain.** A 27B model with SFT on the 47,894-decision set followed by GRPO is the clean second
-   test of capacity (Section 6.5 tested only SFT on 3,292 decisions). This run is in progress; its results will be
-   added to this report.
+4. **27B with the full chain: done** (Section 6.5, Table 11a). The 27B big recipe is level with the 4B on
+   single-step and not better (61.5% [54.6, 68.0] against 66.5% for 4B seed 42 and 69.7% over three 4B seeds) in full games, so capacity is not the next lever at this data size; the next 27B test
+   is after item 1's regenerated data.
 
 Further limitations:
 

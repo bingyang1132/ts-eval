@@ -41,7 +41,10 @@ python training/curve.py grpo.log        # held-out curve from the GRPO log (std
 
 Small-data recipe: the same two commands with `--train data/oracle_train_value_r2.jsonl` and, for SFT,
 `--epochs 2 --bs 8 --grad-accum 2`. 27B: `train_sft.py --model Qwen/Qwen3.8-27B --dtype bfloat16` (the default
-fp32 load does not fit one A100 and gets offloaded to CPU).
+fp32 load does not fit one A100 and gets offloaded to CPU). The 27B GRPO row (`grpo_27b_v2big`) used a server-mode
+variant of `train_grpo.py` that is not shipped here: `--model Qwen/Qwen3.8-27B --dtype bfloat16`, generation on a
+`trl vllm-serve` server on a second GPU (weights streamed after each step), `--bs 2 --grad-accum 32` for the same 64
+completions per step; otherwise the arguments above (18.8 h on two A100s).
 
 Serve the result for evaluation by mounting the adapter on vLLM, then follow `eval/README.md`:
 

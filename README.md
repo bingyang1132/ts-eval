@@ -24,8 +24,9 @@ details in `leaderboard/README.md`.
 | reference agent vs the greedy baseline (value-greedy + rules B1/B2, V round 2; the look-ahead's dice averaged over 4 reseeded samples, the dice treatment of the public oracle) | **87.5%** [82.2, 91.4] |
 | best LLM vs the reference agent (seed 42, no mask; played against the agent's dice-peeking variant, within a point of it against greedy) | **7.0%** [4.2, 11.4] |
 
-On the single-step task the best adapters score `oracle_value` 0.788 to 0.804 (three seeds) against greedy's 0.590
-and uniform random's 0.495 (ceiling 1.0; public labels).
+On the single-step task the best 4B adapters score `oracle_value` 0.788 to 0.804 (three seeds) against greedy's 0.590
+and uniform random's 0.495 (ceiling 1.0; public labels); Qwen3.8-27B trained with the same recipe scores 0.812, level
+with the 4B, and wins 61.5% [54.6, 68.0] against greedy, not more than the 4B.
 
 ## Quick start: reproduce one leaderboard row
 
