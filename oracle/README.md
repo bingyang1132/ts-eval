@@ -60,8 +60,8 @@ CPU workers. Rebuilding the positions needs ts-env `515622c`, the `third_party/t
   option whose look-ahead reached a deal saw the real next cards. The determinization of step 1 removes both
   (`--hidden peek` restores the v0.1 behaviour). It changes 160 of the 847 decisions' values and 29 argmax sets:
   the 82 second-chooser headlines (USA, no Man in Earth Orbit; argmax agreement with v0.1 0.756, ceiling 0.947)
-  and 75 other decisions where an option touched an unseen card (0.880 / 0.964); the other 602 decisions keep
-  their argmax and, up to float rounding, their values. Still not modelled: the first chooser reads V before
+  and 75 other decisions where an option touched an unseen card (0.880 / 0.964); the other 690 decisions (the other
+  88 headlines included) keep their argmax, 685 of them every value. Still not modelled: the first chooser reads V before
   either headline resolves (the look-ahead stops at the opponent's headline decision), and an event that reads
   the opponent's hand without moving a card (Blockade) gets one determinization instead of 32.
 
