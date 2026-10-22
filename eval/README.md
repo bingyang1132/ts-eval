@@ -70,6 +70,10 @@ python eval/play_vs_greedy.py --model <served name> --base-url http://localhost:
 python eval/play_vs_greedy.py --model <served name> --rule-mask --games 100 --workers 12 --out results/games/<row>_mask.jsonl
 # second reference line: against value-greedy + rules (V round 2, top-10 pruning, dice-peeking look-ahead; needs torch)
 python eval/play_vs_greedy.py --model <served name> --opponent value_rules --games 100 --workers 12 --out results/games/<row>_vs_value_rules.jsonl
+# unseen opponents (leaderboard): safe_random, and V r2 without / with rules with a non-peeking look-ahead
+python eval/play_vs_greedy.py --model <served name> --opponent safe_random --games 100 --workers 12 --out results/games/<row>_vs_saferandom.jsonl
+python eval/play_vs_greedy.py --model <served name> --opponent value --opp-dice expect --opp-k 4 --opp-salt a \
+  --games 100 --workers 12 --out results/games/<row>_vs_vr2.jsonl   # value_rules for V r2 + rules
 ```
 
 The model plays through ts-env's `LanguageModelAgent` (same prompt as the single-step task, thinking off,

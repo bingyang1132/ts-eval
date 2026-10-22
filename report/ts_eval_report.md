@@ -1,6 +1,6 @@
 # Making a Rule-Heavy Game Evaluable: Oracles, Value Networks and LLM Post-Training on Twilight Struggle
 
-Technical report, 2026-10-08, updated 2026-10-14 (same-engine ablation, 27B big recipe). Code, data and the leaderboard: github.com/bingyang1132/ts-eval (built on
+Technical report, 2026-10-08, updated 2026-10-14 (same-engine ablation, 27B big recipe) and 2026-10-21 (opponents not used in training). Code, data and the leaderboard: github.com/bingyang1132/ts-eval (built on
 github.com/bingyang1132/ts-env).
 
 ## Abstract
@@ -17,7 +17,8 @@ with its look-ahead's dice averaged as in the public oracle, and the trained mod
 against the agent's dice-peeking variant, which is within a point of it against greedy). The main lesson: validate
 an oracle by the policy it induces, not by its fit statistics, and validate the engine by replaying what the agents actually did. On one engine and
 against one baseline the training stages read: untrained 6.0%, SFT only 23.2% and SFT + GRPO 69.7% (the same three
-seeds, 600 games each). Qwen3.8-27B trained with the same recipe scores 0.812 single-step, level with the 4B
+seeds, 600 games each), although part of that margin is specific to greedy: against a value-greedy agent about
+as strong against greedy (72.5%), the SFT + GRPO models win 25.8% [22.5, 29.5]. Qwen3.8-27B trained with the same recipe scores 0.812 single-step, level with the 4B
 (paired +0.012 [−0.004, +0.027]), and wins 61.5% [54.6, 68.0] against greedy, not more than the 4B.
 
 ## 1. Introduction
@@ -544,10 +545,48 @@ The value-greedy agent with rules, the source of the labels plus the same masks,
 (87.5% against greedy). Against it, the best adapter (seed 42, unmasked) wins 14 of 200 games, 7.0% [4.2, 11.4]
 (USSR 3, USA 11), and 13 of the 14 wins are the opponent's own DEFCON drops. These games were played against the
 agent's dice-peeking variant (same network, rules and pruning; the opponent of `--opponent value_rules`), whose
-rate against greedy is within a point of the reference line (Section 4.3); the non-peeking agent has not been played
-against the adapter. Of its 186 losses, 116 are on VP, 39 on a held scoring card and
+rate against greedy is within a point of the reference line (Section 4.3). Of its 186 losses, 116 are on VP, 39 on a held scoring card and
 28 on its own DEFCON drop. The student imitates single decisions of a teacher it cannot approach as a player; the
-gap is mostly positional play. An earlier V1 adapter won 5.9% [3.4, 10.3] (ts-env `515622c`).
+gap is mostly positional play. Against the non-peeking reference agent itself the adapter wins 9.5% [6.2, 14.4]
+(Section 6.7), consistent with the 7.0% (p = 0.36). An earlier V1 adapter won 5.9% [3.4, 10.3] (ts-env `515622c`).
+
+### 6.7 Generalisation to opponents not used in training
+
+GRPO here has no opponent: it scores single decisions with V, and the model never plays a game during training.
+The positions are not opponent-free, though. The training decisions were sampled from games among greedy,
+safe_random and epsilon-greedy (Section 3.4), V was trained mostly on games of a policy mixture that is 40% greedy
+(Section 4.3), and the look-ahead that labels each option lets greedy finish the mover's card. Greedy, the
+evaluation opponent, is therefore indirectly present in the training data. To see whether the 69.7% is a property
+of the model or of the matchup, the same models played 200 games each (same seeds and protocol, ts-env `6791b34`)
+against three other opponents: safe_random, the value-greedy agent V2 without rules, and V2 with rules (the
+reference agent). Both value-greedy opponents average their look-ahead dice over 4 samples, so neither peeks.
+Without rules V2 wins 72.5% [65.9, 78.2] against greedy, about the trained model's own 69.7%.
+
+**Table 11b. Full games against opponents not used in training (200 games per cell, 100 per side, 95% Wilson; ts-env
+`6791b34`; the greedy column repeats Table 9a; the three-seed row has 600 games per cell).**
+
+| Model | greedy | safe_random | V2, no rules | V2 + rules |
+|---|---|---|---|---|
+| Opponent's own rate against greedy | 50% | 18.5% [13.7, 24.5] | 72.5% [65.9, 78.2] | 87.5% [82.2, 91.4] |
+| Untrained 4B | 6.0% [3.5, 10.2] | 37.0% [30.6, 43.9] | 3.0% [1.4, 6.4] | 0.5% [0.1, 2.8] |
+| SFT only, seed 42 | 23.0% [17.7, 29.3] | 75.5% [69.1, 80.9] | 16.0% [11.6, 21.7] | 7.5% [4.6, 12.0] |
+| SFT + GRPO, seed 42 | 66.5% [59.7, 72.7] | 97.5% [94.3, 98.9] | 27.0% [21.3, 33.5] | 9.5% [6.2, 14.4] |
+| SFT + GRPO, three seeds | 69.7% [65.9, 73.2] | 98.3% [97.0, 99.1] | 25.8% [22.5, 29.5] | not run |
+| GRPO gain over SFT only, seed 42: points (Elo) | +43.5 (+327) | +22.0 (+426) | +11.0 (+114), p = 0.007 | +2.0 (+44), p = 0.47 |
+
+The strength transfers downward but not upward. A Bradley-Terry model built from the two rates against greedy
+predicts 90.9% against safe_random and 46.7% against V2 without rules; the trained model wins 98.3% and 25.8% (seeds
+27.0, 28.0 and 22.5%, no seed effect). Placed through V2 it sits at about greedy level (−15 Elo) instead of the +144
+its games against greedy imply, so about 150 Elo of its margin over greedy is specific to that opponent. A likely
+mechanism, not tested directly, is the flaw Section 9 lists: greedy lowers DEFCON to 1 itself in 189 of the 600 pooled games, V2 in 55, and
+the model's wins on the board fall from 229 to 100; against V2 it loses mostly on VP (99 of 146 for seed 42), not
+by its own DEFCON drop (15). The training stages keep their order against every opponent, but GRPO's gain over SFT
+shrinks as the opponent gets stronger, from +43.5 points against greedy to +11.0 against V2 and an insignificant
++2.0 against the reference agent. What GRPO removes, the model's own DEFCON drops, it removes against every
+opponent (the SFT-only model still loses 101 to 106 games that way against the two value-greedy agents); what does
+not transfer is the margin built on greedy's mistakes. The untrained and SFT-only models, in contrast, do no worse than
+predicted against any opponent (the untrained model within a point against the two value-greedy agents), so the
+greedy-anchored number overrates only the trained model.
 
 ## 7. Evaluation methodology
 
@@ -686,11 +725,14 @@ Further limitations:
   people. The language models do not fit that scale at all: the best adapter rates +149 from its games against
   greedy but about −188 from its games against V2 + rules, and adding the LLMs raises the deviance to 39.8 on 6
   degrees of freedom. From the rates on `6791b34` the same two conversions give +119 and about −103 (the second through
-  the rate of the peeking opponent the games were played against), still about 220 Elo apart. LLM strength is therefore reported per named opponent. The game's built-in AI ships as a native library
+  the rate of the peeking opponent the games were played against), still about 220 Elo apart. With non-peeking opponents on `6791b34` the gap reappears against an opponent matched in
+strength: the three-seed pool reads +144 from its games against greedy and about −15 through V2 without rules
+(Section 6.7). LLM strength is therefore reported per named opponent. The game's built-in AI ships as a native library
   inside a commercial client and cannot serve as a programmatic opponent; a manual calibration match through a
   relay mode, or human games against the value agent, would provide the anchor.
 - **Greedy is a weak opponent with a known flaw.** 189 of the 418 pooled wins of the best recipe (45%) are greedy
-  lowering DEFCON to 1 itself, and as USA the unmasked policy is only borderline (58.0% [52.3, 63.4]).
+  lowering DEFCON to 1 itself, and as USA the unmasked policy is only borderline (58.0% [52.3, 63.4]). Against
+a value-greedy agent of the same strength against greedy the trained model wins 25.8% (Section 6.7).
 - **Rules act at inference, not in training.** B1 and B2 filter the menu at play time. Putting them into training
   failed once (Section 5); doing it correctly, for instance as a narrow negative reward in GRPO, is untested.
 - **Search is the obvious next route, and on this engine it is expensive.** The one-ply look-ahead costs about
@@ -753,6 +795,7 @@ python training/train_grpo.py --init-adapter <sft adapter>/final \
 
 # full games
 python eval/play_vs_greedy.py --model <served name> --games 100 [--rule-mask | --opponent value_rules]
+# opponents not used in training: --opponent safe_random, or --opponent value | value_rules --opp-dice expect --opp-k 4 --opp-salt a
 ```
 
 The V2 checkpoint is in the repository; the LoRA adapters are not distributed. Hardware used: A100 accelerators for

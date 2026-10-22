@@ -1,6 +1,6 @@
 # Leaderboard
 
-Status 2026-10-14 (27B big recipe and the same-engine zero-shot and SFT-only rows added). Single-step scores are on the 847 held-out decisions (58 games) of
+Status 2026-10-21 (unseen-opponent games added; 2026-10-14: 27B big recipe and the same-engine zero-shot and SFT-only rows). Single-step scores are on the 847 held-out decisions (58 games) of
 `data/oracle_heldout_value_r2_public.jsonl`, scored against the **public oracle** (V round 2, dice averaged over
 32 reseeded look-aheads, hashed completer seeds, salt `ts-eval-v1`; `oracle/README.md`); 95% intervals are
 game-cluster bootstrap (2000 resamples). Full-game win rates are over 200 games (100 per side), 95% Wilson
@@ -186,6 +186,40 @@ within a point of each other (`oracle/README.md`).
 The reference agent beats greedy 87.5% (the peeking variant played here is within a point of it); the best LLM,
 which beats greedy 66.5% to 72.5% depending on the seed, wins 7.0% against it, and 13 of its 14 wins are the opponent's own DEFCON drops. That gap is what is left between
 the LLM and the oracle it was trained on.
+
+## Full games against opponents not used in training or in the headline evaluation
+
+Same protocol (200 games, 100 per side, seeds 5000 to 5099, ts-env `6791b34`), three other opponents: ts-env's
+`safe_random`, the value-greedy agent V r2 **without** rules, and V r2 + rules B1/B2 (the reference agent). Both
+value-greedy opponents average the look-ahead dice over 4 reseeded samples (`--opponent value|value_rules
+--opp-dice expect --opp-k 4 --opp-salt a`), so neither peeks. Against greedy, V r2 without rules wins 72.5% [65.9,
+78.2], about the trained model's own rate against greedy (69.7%): an opponent matched in strength. The greedy
+column repeats the table above.
+
+| player | greedy | safe_random | V r2, no rules | V r2 + rules |
+|---|---|---|---|---|
+| opponent's own rate against greedy | 50% | 18.5% [13.7, 24.5] | 72.5% [65.9, 78.2] | 87.5% [82.2, 91.4] |
+| Qwen3.5-4B zero-shot | 6.0% [3.5, 10.2] | 37.0% [30.6, 43.9] | 3.0% [1.4, 6.4] | 0.5% [0.1, 2.8] |
+| 4B SFT only, big data, seed 42 | 23.0% [17.7, 29.3] | 75.5% [69.1, 80.9] | 16.0% [11.6, 21.7] | 7.5% [4.6, 12.0] |
+| 4B SFT + GRPO, big data, seed 42 | 66.5% [59.7, 72.7] | 97.5% [94.3, 98.9] | 27.0% [21.3, 33.5] | 9.5% [6.2, 14.4] |
+| **4B SFT + GRPO, big data, 3 seeds (600 games)** | **69.7% [65.9, 73.2]** | **98.3% [97.0, 99.1]** | **25.8% [22.5, 29.5]** | not run |
+| GRPO gain over SFT only (seed 42), points / Elo | +43.5 / +327 | +22.0 / +426 | +11.0 / +114 (p = 0.007) | +2.0 / +44 (p = 0.47) |
+
+Seeds 42 / 2 / 3: safe_random 97.5 / 98.5 / 99.0%, V r2 without rules 27.0 / 28.0 / 22.5% (no seed effect,
+p = 0.49 and 0.41). 0 aborted and 0 drawn games in the new sets.
+
+Reading the table:
+
+- The trained model's strength carries over downward but not upward. A Bradley-Terry model fitted to the two rates
+  against greedy predicts 90.9% against safe_random and 46.7% against V r2 without rules; the model wins 98.3% and
+  25.8%. Placed through V r2, it sits at about greedy level (about -15 Elo) rather than the +144 its games against
+  greedy imply. Part of the margin over greedy is greedy-specific: greedy lowers DEFCON to 1 itself in 189 of the
+  600 pooled games, V r2 in 55, and the model's wins on the board fall from 229 to 100 of 600.
+- Against V r2 the model loses mostly on VP (99 of 146 losses for seed 42), not by its own DEFCON drop (15).
+- GRPO's gain over SFT shrinks as the opponent gets stronger and is not significant against the reference agent.
+  The SFT-only model still loses most games by its own DEFCON drop against every opponent.
+- Against the non-peeking reference agent the best adapter wins 9.5% [6.2, 14.4] (12 of 19 wins are the
+  opponent's DEFCON drops), consistent with the 7.0% against the peeking variant in the previous section (p = 0.36).
 
 ## Agent ladder
 

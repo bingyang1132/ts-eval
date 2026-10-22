@@ -4,6 +4,7 @@
         --games 100 --workers 12 --out results/games/grpo_sft_v2big.jsonl
     ... --rule-mask                      # filter the menu with the expert rules B1/B2 before the model sees it
     ... --opponent value_rules           # second reference line: value-greedy + rules (oracle/value.pt)
+    ... --opponent value_rules --opp-dice expect --opp-k 4 --opp-salt a   # the non-peeking reference agent
 Uses ts-env's LanguageModelAgent (same prompt as the single-step task) against any OpenAI-compatible
 chat endpoint; the bearer token is read from $TS_EVAL_TOKEN (default EMPTY, which local vLLM accepts).
 Rows are appended as games finish, so a cut run resumes where it stopped.
@@ -78,7 +79,8 @@ def make_opponent(name, seed):
         import torch
         torch.set_num_threads(1)
         from value_agent import ValueGreedyAgent
-        return ValueGreedyAgent(ARGS.value, seed=seed, prune=10, rules=(name == 'value_rules'))
+        return ValueGreedyAgent(ARGS.value, seed=seed, prune=10, rules=(name == 'value_rules'),
+                                dice=ARGS.opp_dice, k=ARGS.opp_k, salt=ARGS.opp_salt)
     return AGENTS[name](seed=seed)
 
 
@@ -169,6 +171,10 @@ def main():
     ap.add_argument('--seed', type=int, default=5000)
     ap.add_argument('--opponent', default='greedy', help="greedy | safe_random | random | value | value_rules")
     ap.add_argument('--value', default=str(ROOT / 'oracle' / 'value.pt'), help='value net for --opponent value / value_rules')
+    ap.add_argument('--opp-dice', default='peek', choices=['peek', 'independent', 'expect'],
+                    help='value / value_rules opponent: dice mode of its look-ahead (expect = averaged, no peeking)')
+    ap.add_argument('--opp-k', type=int, default=4, help='value opponent with --opp-dice expect: samples per dice-dependent option')
+    ap.add_argument('--opp-salt', default='', help='value opponent: salt of the hashed dice seeds (the 87.5%% reference used a)')
     ap.add_argument('--workers', type=int, default=12)
     ap.add_argument('--base-url', default='http://localhost:8000/v1', help='OpenAI-compatible endpoint')
     ap.add_argument('--temperature', type=float, default=0.6)
