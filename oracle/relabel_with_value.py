@@ -4,10 +4,13 @@
     python oracle/relabel_with_value.py --value oracle/value.pt --candidates cands.jsonl --out labels.jsonl --workers 32
 Output has the same schema as label_oracle.py so the verifiers env, eval scripts and trainers read it unchanged.
 The defaults are the public oracle of data/oracle_heldout_value_r2_public.jsonl: dice=expect, k=32,
-completer=hashed, salt "ts-eval-v1" (a label is then a pure function of position, option and salt).
---dice peek --completer shared --salt '' reproduces the behaviour of the legacy labels (dice visible to the
-look-ahead, one completer RNG shared across decisions; not reproducible bit for bit). Each option also gets
-'rng' / 'tie' flags (its first evaluation consumed the game RNG / the completer broke a tie).
+completer=hashed, salt "ts-eval-v1", hidden=sample (a label is then a pure function of position, option and salt;
+the cards the mover cannot see, including an opponent headline already chosen, are resampled, see
+value_agent.determinize). --hidden peek reproduces the v0.1 public labels (look-ahead resolved the opponent's
+real headline); --dice peek --completer shared --salt '' reproduces the behaviour of the legacy labels (dice and
+hidden cards visible to the look-ahead, one completer RNG shared across decisions; not reproducible bit for bit).
+Each option also gets 'rng' / 'tie' / 'hidden' flags (its first evaluation consumed the game RNG / the completer
+broke a tie / it depended on cards the mover cannot see).
 Rebuilding positions needs ts-env at the data commit 515622c (third_party/ts-env-legacy; oracle/tsenv.py selects it).
 """
 from __future__ import annotations
@@ -55,7 +58,8 @@ def label(cand):
         if allowed and len(allowed) < len(d.options):
             floor = float(min(v))
             v = [x if a.key in allowed else floor for a, x in zip(d.options, v)]
-    options = [{'key': a.key, 'label': a.label, 'value': float(x), 'wins': 0, 'draws': 0, 'rng': bool(fl[0]), 'tie': bool(fl[1])}
+    options = [{'key': a.key, 'label': a.label, 'value': float(x), 'wins': 0, 'draws': 0, 'rng': bool(fl[0]), 'tie': bool(fl[1]),
+                'hidden': bool(fl[2])}
                for a, x, fl in zip(d.options, v, flags)]
     best = max(o['value'] for o in options)
     return {
@@ -69,7 +73,7 @@ def label(cand):
         'history': cand['history'], 'label_seconds': round(time.perf_counter() - t0, 2),
         'dice': _CFG.get('dice', 'peek'), 'dice_k': _CFG.get('k', 1) if _CFG.get('dice') == 'expect' else 1,
         'completer': _CFG.get('completer', 'shared'), 'completer_seed': _CFG.get('completer_seed', 0), 'salt': _CFG.get('salt', ''),
-        'expect_completer': _CFG.get('expect_completer', True),
+        'expect_completer': _CFG.get('expect_completer', True), 'hidden_cards': _AGENT.hidden,
     }
 
 
@@ -87,6 +91,8 @@ def main():
     ap.add_argument('--completer-seed', type=int, default=0, help='with --completer shared')
     ap.add_argument('--salt', default='ts-eval-v1', help='salt of the hashed seeds')
     ap.add_argument('--no-expect-completer', action='store_true', help='with --dice expect --completer hashed: keep the completer seed of sample 0 (vary the dice only)')
+    ap.add_argument('--hidden', default=None, choices=['peek', 'sample'],
+                    help="cards the mover cannot see: 'sample' = determinize (default unless --dice peek), 'peek' = the real ones")
     ap.add_argument('--chunksize', type=int, default=4)
     ap.add_argument('--value-kind', default=None, help="value_kind field of the output (default: value_r2 for oracle/value.pt, else the checkpoint's folder name)")
     args = ap.parse_args()
@@ -97,7 +103,7 @@ def main():
     # the shipped checkpoint oracle/value.pt is V round 2; other checkpoints are named by their folder
     tag = args.value_kind or ('value_r2' if Path(args.value).resolve() == (Path(__file__).parent / 'value.pt').resolve() else Path(args.value).parent.name)
     cfg = {'dice': args.dice, 'k': args.k, 'completer': args.completer, 'completer_seed': args.completer_seed, 'salt': args.salt,
-           'expect_completer': not args.no_expect_completer}
+           'expect_completer': not args.no_expect_completer, 'hidden': args.hidden}
     t0 = time.perf_counter(); n = 0
     with open(args.out, 'w') as f, mp.get_context('spawn').Pool(args.workers, initializer=_init, initargs=(args.value, tag, args.rules, cfg)) as pool:
         for rec in pool.imap(label, cands, chunksize=args.chunksize):

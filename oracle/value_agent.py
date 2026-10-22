@@ -16,6 +16,18 @@ Two random sources inside one option evaluation (oracle/README.md):
              decisions; 'hashed' reseeds it per (salt, game seed, step, option key, sample), so a label is a
              function of the position alone. With dice='expect' and completer='hashed' the k samples also vary
              the completer seed whenever the completer hit a tie (expect_completer=True).
+  hidden     the clone also holds the cards the mover cannot see (oracle/README.md). 'peek' uses
+             them as they are: the opponent's hand, the real deck order (the next deal) and, at a headline the
+             opponent has already chosen, the opponent's real headline card (the headline peek). 'sample' (the default
+             whenever dice is not 'peek') calls determinize() on every clone: the mover's unseen cards are
+             redistributed between the opponent's hand and the deck, and at such a headline the opponent's card is
+             drawn from the unseen headline-capable cards; hand and deck are seeded by hash(salt, game seed,
+             step, sample), common to all options of a decision, and at such a headline sample j takes card
+             j mod n of a hashed permutation of the n candidates (stratified: exact over the draw when k >= n).
+             With dice='expect' an option is averaged over k samples when its evaluation also moved an unseen card into view (a deal, a discard from the opponent's hand,
+             an event that reveals the hand) or faced a sampled headline; options that touch no unseen card give
+             the same value as with 'peek'. An event that reads the opponent's hand without asking it or moving a
+             card (Blockade with no 3-ops card) is not detected: it gets one determinization, fair but noisier.
 """
 from __future__ import annotations
 
@@ -29,16 +41,16 @@ import torch
 sys.path.insert(0, str(Path(__file__).parent))
 import tsenv  # noqa: E402,F401  (puts the ts-env submodule on sys.path)
 from baselines import AGENTS  # noqa: E402
-from twilight import Game, Side  # noqa: E402
+from twilight import Game, Side, spacerace  # noqa: E402
 from twilight.encode import encode, flatten  # noqa: E402
-from twilight.observe import observe  # noqa: E402
+from twilight.observe import observe, _opponent_hand_revealed, _unseen_cards  # noqa: E402
 from twilight.record import play_game  # noqa: E402
 from value_model import Value  # noqa: E402
 from features import featurize  # noqa: E402
 from baselines import degrades_defcon  # noqa: E402
 from twilight.data import CARDS, COUNTRIES  # noqa: E402
 from twilight.decisions import ActionKind, DecisionType  # noqa: E402
-from twilight.enums import OpsUse  # noqa: E402
+from twilight.enums import OpsUse, Phase  # noqa: E402
 
 
 def _h(*parts) -> int:
@@ -56,12 +68,109 @@ class _TieRng(random.Random):
         return super().choice(seq)
 
 
+def peeked_headline(game: Game, observer: Side) -> str | None:
+    """The opponent's headline card if `observer` is choosing its headline after the opponent has chosen and is
+    not entitled to see it (no Man in Earth Orbit); the clone of the look-ahead would resolve it (E3)."""
+    d, st = game.decision, game.state
+    if d is None or d.type is not DecisionType.HEADLINE or d.player is not observer:
+        return None
+    if spacerace.has_ability(st.space_race, observer, spacerace.OPPONENT_HEADLINE_FIRST):
+        return None
+    return st.headline[int(observer.opponent)]
+
+
+def opponent_rounds_left(state, observer: Side) -> int | None:
+    """Action rounds the opponent can still take this turn (None: not in the action-round phase or later)."""
+    if state.phase is Phase.TURN_END:
+        return 0
+    if state.phase is not Phase.ACTION_ROUND:
+        return None
+    opp = observer.opponent
+    rounds = spacerace.action_rounds_for(state.space_race, opp, state.action_rounds_this_turn)
+    if opp is Side.USA and state.effect_data("North Sea Oil", "extra_action_round_turn") == state.turn:
+        rounds += 1
+    r = state.action_round  # rounds are USSR then USA; the current one counts as used for its side
+    used = r if (state.player is opp or opp is Side.USSR) else r - 1
+    return rounds - used
+
+
+def headline_candidates(game: Game, observer: Side) -> list[str] | None:
+    """The cards the opponent's chosen headline can be, as `observer` sees it (sorted), or None when the
+    observer is not choosing after an unseen opponent headline (see peeked_headline)."""
+    real = peeked_headline(game, observer)
+    if real is None:
+        return None
+    st = game.state; opp = observer.opponent; o = int(opp)
+    if _opponent_hand_revealed(st, observer) is not None:
+        pool = list(st.hands[opp]) + [real]
+    else:
+        unseen = set(_unseen_cards(st, observer))
+        pool = [c for c in list(st.hands[opp]) + list(st.deck) if c in unseen] + [real]
+    return sorted(c for c in pool if CARDS[c].can_headline and c != st.must_play.get(o)) or [real]
+
+
+def determinize(game: Game, observer: Side, rng: random.Random, headline: str | None = None) -> str | None:
+    """Resample in place (on a clone) everything `observer` cannot see, consistently with what it can see.
+
+    The pool is the observer's unseen cards (`Observation.unseen`): the opponent's hand, the draw pile and, at a
+    headline the opponent has already chosen without the observer holding Man in Earth Orbit, the opponent's
+    headline. The pool is sorted first, so the result depends only on what the observer knows (pool, hand size,
+    deck size) and on `rng`. Kept as they are: opponent cards the observer knows (the whole hand while CIA
+    Created / The Cambridge Five / Aldrich Ames Remix reveals it, a card also face up in play such as Missile
+    Envy, the card Missile Envy obliges it to play).
+    The opponent's headline is drawn uniformly from headline_candidates() (`headline` forces one of them, for
+    stratified sampling), the rest of the pool is then redistributed. When the opponent has no
+    action round left this turn, scoring cards go to the deck, not to its hand (holding one at the turn end
+    would lose it the game; the uniform draw would hand the mover spurious wins). The game RNG is not touched:
+    the dice are reseeded separately. Returns the sampled headline, or None when no headline was resampled.
+    """
+    st = game.state; opp = observer.opponent; o = int(opp)
+    hand = st.hands[opp]
+    real_hl = peeked_headline(game, observer)
+    unseen = set(_unseen_cards(st, observer))
+    known = _opponent_hand_revealed(st, observer) is not None
+    keep = sorted(c for c in hand if known or c not in unseen or c == st.must_play.get(o))
+    deck_known = [(i, c) for i, c in enumerate(st.deck) if c not in unseen]  # none in practice; kept in place
+    free = sorted([c for c in hand if c not in keep] + [c for c in st.deck if c in unseen])
+    hl = None
+    if real_hl is not None:
+        if known:  # the observer knew the hand the headline came from
+            pool = sorted(keep + [real_hl])
+            hl = headline or rng.choice(headline_candidates(game, observer))
+            pool.remove(hl); keep = pool
+        else:
+            pool = sorted(free + [real_hl])
+            hl = headline or rng.choice(headline_candidates(game, observer))
+            pool.remove(hl); free = pool
+        st.headline[o] = hl
+    n_hand = len(hand) - len(keep)
+    rng.shuffle(free)
+    left = opponent_rounds_left(st, observer)
+    if left is not None and left <= 0:
+        plain = [c for c in free if not CARDS[c].is_scoring]
+        if len(plain) >= n_hand:
+            to_hand = plain[:n_hand]
+            rest = plain[n_hand:] + [c for c in free if CARDS[c].is_scoring]
+            rng.shuffle(rest)
+            free = to_hand + rest
+    hand[:] = keep + free[:n_hand]
+    deck = free[n_hand:]
+    for i, c in deck_known:
+        deck.insert(i, c)
+    st.deck[:] = deck
+    return hl
+
+
+def _hidden_set(state, observer: Side) -> set[str]:
+    return set(state.hands[observer.opponent]) | set(state.deck)
+
+
 class ValueGreedyAgent:
     name = 'value_greedy'
 
     def __init__(self, value_path: str, seed: int = 0, device: str = 'cpu', prune: int | None = None, rules: bool = False,
                  dice: str = 'peek', k: int = 4, completer: str = 'shared', completer_seed: int = 0, salt: str = '',
-                 expect_completer: bool = True):
+                 expect_completer: bool = True, hidden: str | None = None):
         self.value = Value(value_path, device)
         self.rng = random.Random(seed)
         if dice not in ('peek', 'independent', 'expect'):
@@ -70,8 +179,14 @@ class ValueGreedyAgent:
             raise ValueError(f'completer must be shared or hashed, not {completer!r}')
         self.dice, self.k, self.completer, self.completer_seed = dice, max(1, int(k)), completer, completer_seed
         self.salt, self.expect_completer = salt, expect_completer
-        #: per option of the last option_values call: (consumed the game RNG, completer broke a tie), first sample
-        self.last_flags: list[tuple[bool, bool]] = []
+        if hidden is None:
+            hidden = 'peek' if dice == 'peek' else 'sample'
+        if hidden not in ('peek', 'sample'):
+            raise ValueError(f'hidden must be peek or sample, not {hidden!r}')
+        self.hidden = hidden
+        #: per option of the last option_values call, first sample: (consumed the game RNG, completer broke a tie,
+        #: depended on cards the mover cannot see: moved one into view, or faced the opponent's chosen headline)
+        self.last_flags: list[tuple[bool, bool, bool]] = []
         #: Expert hard rules (B1, B2; see oracle/README.md): never end a turn holding a scoring
         #: card, never let a DEFCON-lowering event of the opponent fire at DEFCON <= 2.
         self.rules = rules
@@ -94,11 +209,16 @@ class ValueGreedyAgent:
             self._greedy.rng = _TieRng(self.completer_seed)  # same stream as random.Random(seed), records ties
         return self._greedy
 
-    def _eval_option(self, game: Game, a, mover, dice_seed, comp_seed):
-        """One evaluation: clone, (re)seed, apply, let greedy finish the mover's chain. Returns
-        (features, exact outcome or None, consumed the game RNG, completer broke a tie)."""
+    def _eval_option(self, game: Game, a, mover, dice_seed, comp_seed, hidden_seed=None, headline=None):
+        """One evaluation: clone, determinize, (re)seed, apply, let greedy finish the mover's chain. Returns
+        (features, exact outcome or None, consumed the game RNG, completer broke a tie, used unseen cards)."""
         comp = self._completer()
         c = game.clone()
+        used_hidden = peeked_headline(c, mover) is not None
+        if hidden_seed is not None:
+            determinize(c, mover, random.Random(hidden_seed), headline)
+        unseen0 = _hidden_set(c.state, mover)
+        shown0 = _opponent_hand_revealed(c.state, mover) is not None
         if dice_seed is not None:
             c.state.rng.seed(dice_seed)
         if comp_seed is not None:
@@ -113,7 +233,10 @@ class ValueGreedyAgent:
         if c.decision is None:  # the game ended: exact outcome, not the net
             w = c.state.winner
             exact = 0.5 if w is None else (1.0 if w is mover else 0.0)
-        return featurize(c, mover, aux=self.value.aux), exact, c.state.rng.getstate() != s0, comp.rng.tie
+        # an unseen card came into view, or the opponent's hand did (CIA Created and the like now in play)
+        used_hidden = (used_hidden or bool(unseen0 - _hidden_set(c.state, mover))
+                       or (not shown0 and _opponent_hand_revealed(c.state, mover) is not None))
+        return featurize(c, mover, aux=self.value.aux), exact, c.state.rng.getstate() != s0, comp.rng.tie, used_hidden
 
     def _seeds(self, game: Game, key: str, j: int):
         step = len(game.history)
@@ -122,21 +245,30 @@ class ValueGreedyAgent:
             comp_seed = None
         else:
             comp_seed = _h(self.salt, 'completer', game.seed, step, key, j if self.expect_completer else 0)
-        return dice_seed, comp_seed
+        # one determinization per (decision, sample), shared by all options (common random numbers)
+        hidden_seed = None if self.hidden == 'peek' else _h(self.salt, 'hidden', game.seed, step, j)
+        return dice_seed, comp_seed, hidden_seed
 
     def option_values(self, game: Game, decision, options=None) -> np.ndarray:
         mover = decision.player
         options = list(decision.options) if options is None else options
         feats, exact, owner = [], {}, []  # owner[f] = option index of feature row f
         self.last_flags = []
+        # At an unseen opponent headline (E3), sample j forces the headline perm[j % n] of a hashed permutation of
+        # the n candidates: stratified, without replacement, exact over the uniform draw when k >= n.
+        cands = headline_candidates(game, mover) if self.hidden == 'sample' else None
+        if cands is not None:
+            perm = list(cands); random.Random(_h(self.salt, 'headline', game.seed, len(game.history))).shuffle(perm)
+        hl = (lambda j: perm[j % len(perm)]) if cands is not None else (lambda j: None)
         for i, a in enumerate(options):
-            f, x, used_rng, tie = self._eval_option(game, a, mover, *self._seeds(game, a.key, 0))
-            self.last_flags.append((used_rng, tie))
+            f, x, used_rng, tie, used_hidden = self._eval_option(game, a, mover, *self._seeds(game, a.key, 0), hl(0))
+            self.last_flags.append((used_rng, tie, used_hidden))
             samples = [(f, x)]
-            stochastic = used_rng or (tie and self.completer == 'hashed' and self.expect_completer)
+            stochastic = (used_rng or (tie and self.completer == 'hashed' and self.expect_completer)
+                          or (used_hidden and self.hidden == 'sample'))
             if self.dice == 'expect' and stochastic:
                 for j in range(1, self.k):
-                    f, x, _, _ = self._eval_option(game, a, mover, *self._seeds(game, a.key, j))
+                    f, x, _, _, _ = self._eval_option(game, a, mover, *self._seeds(game, a.key, j), hl(j))
                     samples.append((f, x))
             for f, x in samples:
                 if x is not None:
@@ -219,7 +351,8 @@ def one_game(job):
     seed, side_label = job
     me = Side.from_label(side_label); opp = Side.USA if me is Side.USSR else Side.USSR
     agents = {me: ValueGreedyAgent(_ARGS.value, seed=seed, prune=_ARGS.prune, rules=_ARGS.rules, dice=_ARGS.dice, k=_ARGS.k,
-                                   completer=_ARGS.completer, salt=_ARGS.salt), opp: make_opponent(_ARGS, seed + 9999)}
+                                   completer=_ARGS.completer, salt=_ARGS.salt, hidden=_ARGS.hidden),
+              opp: make_opponent(_ARGS, seed + 9999)}
     t0 = time.perf_counter()
     from twilight.record import call_agent
     game = Game(seed=seed); n = 0
@@ -261,6 +394,8 @@ def main():
     ap.add_argument('--k', type=int, default=4, help='with --dice expect: samples per RNG-dependent option')
     ap.add_argument('--completer', default='shared', choices=['shared', 'hashed'], help='seeding of the greedy completer')
     ap.add_argument('--salt', default='', help='salt of the hashed seeds')
+    ap.add_argument('--hidden', default=None, choices=['peek', 'sample'],
+                    help="cards the mover cannot see: 'sample' = determinize (default unless --dice peek), 'peek' = the real ones")
     ap.add_argument('--resume', action='store_true', help='append to --out, skipping the (seed, side) games it already has')
     args = ap.parse_args()
     tsenv.require('games')
@@ -285,7 +420,7 @@ def main():
                 print(f'  {i}/{len(jobs)} games, {(time.perf_counter()-t0)/60:.1f} min, wins so far {sum(x["won"] for x in rows)}', flush=True)
     if out:
         out.close()
-    print(f"\nvalue_greedy({Path(args.value).parent.name}{', rules' if args.rules else ''}, dice={args.dice}{f', k={args.k}' if args.dice == 'expect' else ''}, completer={args.completer}) vs {opponent_label(args)}")
+    print(f"\nvalue_greedy({Path(args.value).parent.name}{', rules' if args.rules else ''}, dice={args.dice}{f', k={args.k}' if args.dice == 'expect' else ''}, completer={args.completer}, hidden={args.hidden or ('peek' if args.dice == 'peek' else 'sample')}) vs {opponent_label(args)}")
     for side in ('USSR', 'USA', 'both'):
         rs = rows if side == 'both' else [r for r in rows if r['side'] == side]
         w = sum(r['won'] for r in rs); n = len(rs); lo, hi = wilson(w, n)

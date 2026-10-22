@@ -19,14 +19,23 @@ Shipped checkpoint: `value.pt` (round 2, 7.4 MB, load with `torch.load(..., weig
 The label of option *a* at decision *d* (mover *m*, game seed *g*, step *t*) in
 `data/oracle_heldout_value_r2_public.jsonl`:
 
-1. Clone the game (the clone replays `(g, history)`), reseed the clone's game RNG with
+1. Clone the game (the clone replays `(g, history)`). **Determinize** it (`value_agent.determinize`): the cards
+   *m* cannot see (the opponent's hand and the draw pile, `Observation.unseen`) are sorted and redistributed
+   with `random.Random(blake2b(repr(("ts-eval-v1", "hidden", g, t, j))))`, keeping the opponent's hand size and
+   the cards *m* knows (a revealed hand, a card also in play); if the opponent has no action round left this
+   turn, no scoring card goes to its hand. At a headline where the opponent has already chosen and *m* has no
+   Man in Earth Orbit right, the opponent's card is replaced by candidate `j mod n` of a hashed permutation of
+   the *n* headline-capable unseen cards (stratified over the candidates, exact when n <= 32), so the label
+   never sees the opponent's real headline. Then reseed the clone's game RNG with
    `blake2b(repr(("ts-eval-v1", "dice", g, t, a, j)))` (8-byte digest) and the greedy completer's RNG with the same
    hash over `"completer"`, apply *a*, then let ts-env's greedy baseline answer the mover's remaining consecutive
    sub-decisions (at most 12).
 2. If the game ended, take the exact outcome (1 / 0.5 / 0); else V round 2's probability that *m* wins
    (`oracle/value.pt`, read from *m*'s observation).
-3. If the evaluation for j = 0 consumed the game RNG (a die roll or a reshuffle) or the completer broke a tie,
-   repeat for j = 1..31 and average the 32 values; otherwise the single value is the label.
+3. If the evaluation for j = 0 consumed the game RNG (a die roll or a reshuffle), the completer broke a tie, or
+   the option depended on an unseen card (it faced a resampled headline, moved an unseen card into view, such
+   as the next deal, or revealed the opponent's hand), repeat for j = 1..31 and average the 32 values; otherwise
+   the single value is the label (it is then the same with or without step 1's determinization).
 
 This is `ValueGreedyAgent(dice='expect', k=32, completer='hashed', salt='ts-eval-v1').option_values`, the
 default of `relabel_with_value.py`. It is a pure function of (position, option, salt): two runs with different
@@ -44,11 +53,17 @@ CPU workers. Rebuilding the positions needs ts-env `515622c`, the `third_party/t
   (`relabel_with_value.py --dice peek --completer shared --salt ''`).
 - **The public held-out labels** (`data/oracle_heldout_value_r2_public.jsonl`, the leaderboard) have no dice peek
   and are reproducible bit for bit (definition above).
-- **Headline look-ahead.** The engine asks the two headlines one after the other, and the second chooser's
-  observation does not reveal the first card, so a language model cannot see it. The look-ahead clones the full
-  game state, however, so when the second chooser's options are evaluated, the first chooser's real card resolves
-  with them. This is not handled: it affects the labels of 90 of the 847 held-out decisions (second-chooser
-  headlines) and every headline the reference agent picks as second chooser in its games.
+- **Hidden cards in the look-ahead (fixed in these labels).** The look-ahead clones the full game state,
+  hidden cards included. Up to v0.1 two consequences were not handled: at a headline where the opponent had
+  already chosen (the engine asks the two headlines one after the other, and the second chooser's observation
+  does not show the first card), the clone resolved the opponent's real headline, the *headline peek*; and an
+  option whose look-ahead reached a deal saw the real next cards. The determinization of step 1 removes both
+  (`--hidden peek` restores the v0.1 behaviour). It changes 160 of the 847 decisions' values and 29 argmax sets:
+  the 82 second-chooser headlines (USA, no Man in Earth Orbit; argmax agreement with v0.1 0.756, ceiling 0.947)
+  and 75 other decisions where an option touched an unseen card (0.880 / 0.964); the other 602 decisions keep
+  their argmax and, up to float rounding, their values. Still not modelled: the first chooser reads V before
+  either headline resolves (the look-ahead stops at the opponent's headline decision), and an event that reads
+  the opponent's hand without moving a card (Blockade) gets one determinization instead of 32.
 
 ## Two random sources, quantified (847 held-out decisions)
 
@@ -59,15 +74,19 @@ reference of always picking the other's argmax.
 |---|---|---|---|
 | training-label definition vs a rerun of the same command | completer ties shared across decisions | 0.828 | 0.938 |
 | peek vs dice-averaged (k = 8), completer fixed | the dice peek, an upper bound | 0.872 | 0.967 |
-| public labels vs training-label definition (`_legacy` file) | both | 0.747 | 0.927 |
-| public labels, salt `ts-eval-v1` vs two other salts | remaining Monte Carlo noise of k = 32 | 0.917 / 0.923 | 0.989 / 0.988 |
+| public labels vs training-label definition (`_legacy` file) | all three (v0.1 labels: 0.747 / 0.927) | 0.724 | 0.920 |
+| v0.1 public labels, salt `ts-eval-v1` vs two other salts | remaining Monte Carlo noise of k = 32 | 0.917 / 0.923 | 0.989 / 0.988 |
 | public labels, run 1 vs run 2 (different scheduling) | reproducibility | 1.000 | 1.000 |
+| public labels vs v0.1 public labels (`--hidden peek`) | hidden cards (headline peek, deal) | 0.966 | 0.992 |
+| same, the 82 second-chooser headline decisions | headline peek | 0.756 | 0.947 |
+| public labels, salt `ts-eval-v1` vs `ts-eval-v1-b`, those 82 decisions | Monte Carlo noise of the headline draw | 0.927 | 0.993 |
+| same, the 75 other decisions with an option touching an unseen card | Monte Carlo noise of the deal | 0.760 | 0.932 |
 
 The dice leak concentrates on coup_target (agree 0.67), the completer ties on place_influence and play_card
 (0.67 to 0.70); headline is barely affected by either. Labels are win probabilities, and the expected cost of
 either source is small (regret 0.002 to 0.005 in win-probability units), but the argmax is fragile on near-ties,
-which is why `oracle_value`, not `top1`, is the headline metric. The headline look-ahead (Caveats) is not one of
-these two sources and remains in the public labels.
+which is why `oracle_value`, not `top1`, is the headline metric. The hidden cards (Caveats) are a third source,
+removed from the public labels by the determinization.
 
 ## Is V a valid oracle? (the validity test)
 
@@ -79,12 +98,19 @@ greedy baseline (100 per side, seeds 7000 to 7099, top-10 pruning, `value_agent.
 |---|---|---|
 | value-greedy | **76.0% [69.6, 81.4]** | 89.5% [84.5, 93.0] |
 | value-greedy + rules B1/B2 (the reference agent), `--dice expect --k 4 --salt a` (no dice peek) | **87.5% [82.2, 91.4]** (USSR 90%, USA 85%) | not run |
+| same, with the hidden cards determinized (`--hidden sample`, now the default with `--dice expect`) | **82.5% [76.6, 87.1]** (USSR 86%, USA 79%) | not run |
 | value-greedy + rules B1/B2, `--dice peek` (the peeking variant) | 88.0% [82.8, 91.8] (USSR 91%, USA 85%) | 93.0% [88.6, 95.8] |
 
 V round 1 (measured on ts-env 515622c): 74.5% [68.0, 80.0] without rules, 96.5% with a first,
 broader version of B2 that also forbade every coup at DEFCON 2. That version, folded into training labels, taught
 the LLM to concede the military-operations VP every turn, so it was narrowed to the B2 below; the round-1 rule
 figure is not comparable to the other rule rows.
+
+With the determinization of the public oracle (step 1 above: no headline peek, no view of the next deal) the
+reference agent wins 82.5% [76.6, 87.1], 5 points below the 87.5% of the same command without it (paired games
+21 : 11, exact McNemar p = 0.11); USSR games (never the second headline chooser) lose 4 points from the hidden
+deck and hand alone, USA games 6. Run with `--hidden peek`, the same command reproduces the 87.5% games one for
+one. The rest of this page and the leaderboard still quote 87.5%, the v0.1 reference line.
 
 The reference agent is quoted with `--dice expect --k 4 --salt a`: every option whose evaluation consumes the
 game RNG is evaluated on 4 reseeded clones and V is averaged, the dice treatment of the public oracle with fewer

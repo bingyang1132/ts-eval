@@ -31,7 +31,7 @@ only make sense for rollout labels and carry fixed values here).
 
 | field | type | meaning |
 |---|---|---|
-| `options` | [obj] | one per legal option, in menu order: `key` (action key), `label` (menu text), `value` (float, the mover's win probability after this option, see below), `wins` / `draws` (always 0 here; rollout counts in the old labeller); public file only: `rng` (the option's first evaluation consumed the game RNG: a die roll or a reshuffle) and `tie` (the greedy completer broke a tie) |
+| `options` | [obj] | one per legal option, in menu order: `key` (action key), `label` (menu text), `value` (float, the mover's win probability after this option, see below), `wins` / `draws` (always 0 here; rollout counts in the old labeller); public file only: `rng` (the option's first evaluation consumed the game RNG: a die roll or a reshuffle), `tie` (the greedy completer broke a tie) and `hidden` (it depended on a card the mover cannot see: a resampled opponent headline, an unseen card moved into view, or a revealed hand) |
 | `best_keys` | [str] | keys whose value is within 1e-9 of the best (the argmax set; ties possible) |
 | `value_max`, `value_min` | float | maximum and minimum of `options[].value` |
 | `v_before` | float | V's win probability for the mover in the position itself, before choosing |
@@ -44,13 +44,17 @@ only make sense for rollout labels and carry fixed values here).
 | `dice`, `dice_k` | str, int | public file: `expect`, 32 (legacy files: field absent, behaviour `peek`) |
 | `completer`, `completer_seed`, `expect_completer` | str, int, bool | public file: `hashed`, 0 (unused), true (the k samples also vary the completer seed) |
 | `salt` | str | public file: `ts-eval-v1` |
+| `hidden_cards` | str | public file: `sample` (the look-ahead determinizes the cards the mover cannot see; `oracle/README.md`) |
 
 An option's `value`: apply the option on a clone of the game; while the same player is still to move (the
 sub-decisions of one action: target, amount, confirm), let the greedy baseline answer, at most 12 steps;
 then read V's probability that the mover wins from that state. If the game ended inside those steps, the
-value is the exact outcome (1 win, 0.5 draw, 0 loss). In the public file, an option flagged `rng` or `tie` is
-the mean of 32 such evaluations with seeds `blake2b(repr((salt, stream, game_seed, step_index, key, j)))`,
-`stream` in {`dice`, `completer`}, j = 0..31; other options are evaluated once (with j = 0 seeds). Values are win probabilities, so `regret` in the
+value is the exact outcome (1 win, 0.5 draw, 0 loss). In the public file every clone is first determinized
+(the mover's unseen cards redistributed, an already chosen opponent headline replaced; `oracle/README.md`), and
+an option flagged `rng`, `tie` or `hidden` is the mean of 32 such evaluations with seeds
+`blake2b(repr((salt, stream, game_seed, step_index, key, j)))`, `stream` in {`dice`, `completer`} (the
+determinization: `blake2b(repr((salt, 'hidden', game_seed, step_index, j)))`), j = 0..31; other options are
+evaluated once (with j = 0 seeds). Values are win probabilities, so `regret` in the
 environment is in win-probability units.
 
 ## How the environment scores a reply

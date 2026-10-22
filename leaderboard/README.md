@@ -7,6 +7,13 @@ game-cluster bootstrap (2000 resamples). Full-game win rates are over 200 games 
 intervals, on ts-env `6791b34` unless a table note says otherwise. Protocols and commands:
 `eval/README.md`. Trained adapters are not distributed with this repo; the recipes are in `training/README.md`.
 
+**Pending v0.2.** The public held-out labels in `data/` now determinize the cards the mover cannot see
+(`oracle/README.md`, Caveats: the headline peek of 82 second-chooser headlines and the next deal are gone). The
+single-step rows below are still scored on the v0.1 labels; rescored on the new ones, every row moves by -0.004
+to +0.007, the first six ranks are unchanged, and ranks 7 to 9 (`sft_v2big_s2`, `sft_v2big_s3`, `grpo_sft_v2`,
+within each other's intervals) reorder. The reference line becomes 82.5% [76.6, 87.1] (from 87.5%). The tables
+will be restated with the regenerated v0.2 data.
+
 **Ceiling.** The labels are fixed numbers in the data file, so the ceiling of `oracle_value`, `top1` and
 `near_best` is 1.0 and of `regret` 0 (always pick a labelled argmax). The oracle's own Monte Carlo noise is
 measured by relabelling with two other salts: their argmax scores 0.988 to 0.989 on the public labels, so
