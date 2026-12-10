@@ -24,6 +24,9 @@ details in `leaderboard/README.md`.
 | reference agent vs the greedy baseline (value-greedy + rules B1/B2, V round 2; the look-ahead's dice averaged over 4 reseeded samples, the dice treatment of the public oracle) | **87.5%** [82.2, 91.4] |
 | best LLM vs the reference agent (seed 42, no mask; played against the agent's dice-peeking variant, within a point of it against greedy) | **7.0%** [4.2, 11.4] |
 
+The reference row is the v0.1 oracle's look-ahead; with the determinized look-ahead of the current public labels
+(no view of the opponent's hidden cards) it wins 82.5% [76.6, 87.1] (`leaderboard/README.md`, *Pending v0.2*).
+
 On the single-step task the best 4B adapters score `oracle_value` 0.788 to 0.804 (three seeds) against greedy's 0.590
 and uniform random's 0.495 (ceiling 1.0; public labels); Qwen3.8-27B trained with the same recipe scores 0.812, level
 with the 4B, and wins 61.5% [54.6, 68.0] against greedy, not more than the 4B.
@@ -56,6 +59,15 @@ copies none of it and references two of its commits as git submodules:
 |---|---|---|
 | `third_party/ts-env` | `6791b349ce175eed8761404ffeb3ac721c8575b9` (games commit) | full games, the reference agents, generating new data |
 | `third_party/ts-env-legacy` | `515622c1944c705066e2f8fe422026be5c87731e` (data commit) | rebuilding dataset positions from `(game_seed, history)`: relabelling, `eval/baseline_rows.py` |
+
+**Results are tied to these commits.** Every number in this repository (dataset, labels, oracle, leaderboard,
+report) was produced on these two ts-env commits, and the submodules stay pinned to them on purpose. ts-env has
+changed its rules since: a rules audit (2026-11-25) and a rule alignment merged on 2026-12-10, which, among
+other things, choose the operations use after an opponent's event resolved first (see the *Changes* section of the
+[ts-env README](https://github.com/bingyang1132/ts-env/blob/main/README.en.md#changes)). On a current ts-env the dataset's
+`(game_seed, history)` records mostly do not replay, and full games, labels and agent strength can differ; to
+reproduce or extend these results, use the pinned submodules. Nothing here has been recomputed on the newer
+engine.
 
 `oracle/tsenv.py` puts the right submodule first on `sys.path` for each script (data commit for
 `label_oracle.py`, `relabel_with_value.py` and `eval/baseline_rows.py`, games commit otherwise), checks its commit
